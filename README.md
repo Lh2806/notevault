@@ -17,6 +17,9 @@ src/notevault/
     search_filter_service.py   SearchFilterService (keyword search, tag filter)
     cloud.py                   interface for the Cloud Storage Service
     errors.py                  NoteVault errors
+    app.py                     the NoteVault window (tkinter)
+    app_support.py             simulated cloud, photo storage and other app helpers
+run_app.py                     starts the app
 tests/
     unit/                      12 unit tests (4 units, 3 tests each)
     component/                 6 component tests (2 components, 3 tests each)
@@ -30,12 +33,33 @@ docs/                          saved test output and testing notes
 You need Python 3.10 or newer.
 
 ```
-git clone https://github.com/Lh2806/notevault.git
+git clone <repository link>
 cd notevault
 python -m pip install -r requirements.txt
 ```
 
-The only thing to install is pytest. SQLite comes with Python.
+This installs pytest (for the tests) and Pillow (so the app can open JPG photos).
+SQLite and tkinter (the window) come with Python.
+
+## Run the app
+
+```
+python run_app.py
+```
+
+This opens the NoteVault window. It uses the same classes that the tests check
+(NoteManager, SyncService, SearchFilterService and the repositories).
+
+- The first time it opens, it adds a few sample notes and subjects.
+- Notes are saved in the `notevault_data` folder (SQLite database, pictures, and the
+  simulated cloud). Delete that folder to start over.
+- The cloud is simulated with a local folder (`notevault_data/cloud`). Untick
+  **Internet connection** to act like the computer is offline: notes still save on the
+  computer and wait to upload. Tick it again and the waiting notes upload.
+- **Insert Photo** adds a picture of handwritten notes at the cursor. The original
+  pictures are also shown under the note. PNG and GIF always work; JPG needs Pillow
+  (installed by `requirements.txt`).
+- Formatting: select text and press **B**, **I**, **U** (or Ctrl+B, Ctrl+I, Ctrl+U).
 
 ## Run the tests
 
