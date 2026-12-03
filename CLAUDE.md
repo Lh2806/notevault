@@ -51,7 +51,37 @@ Key design decisions the team made:
    14 deliberate code breaks were each caught by at least one test.
 4. **Final Project Presentation (current)** — see below.
 
-## Final presentation (CURRENT TASK)
+## NEXT TASK: add the remaining features (decided Dec 2, 2026)
+
+The team decided to build the features that are still missing, before the in-class demo.
+Build them in the app; do NOT change the 18 existing tests or the core classes' behavior.
+
+1. **AI summary** — a "Summarize" button sends the note text to the Claude API (use a cheap
+   Haiku model) and shows a short summary, saved with the note.
+2. **Handwriting to text** — after a photo is inserted, offer "Convert to text": send the
+   image to the Claude API (image input), insert the returned text, and keep the original
+   photo shown below the note (as in the Assignment 3 design).
+3. **Export** — save a note as PDF and as Word (.docx), keeping bold/italic/underline and
+   pictures.
+4. **Share by email** — export the note and open it in the user's email app ready to send.
+5. **Real cloud backup** — let the user choose a folder for the cloud (for example their
+   OneDrive folder), so LocalFolderCloud really backs up to a cloud service.
+
+Rules:
+- The Anthropic API key is loaded from a `.env` file with python-dotenv
+  (`ANTHROPIC_API_KEY=...`). `.env` is in `.gitignore`. Never put the key in code, never
+  print it, and never ask the user to paste it into the chat. The repo is PUBLIC.
+- If there is no key or no internet, show "AI service unavailable" instead of crashing
+  (matches the alt/offline paths in the Assignment 3 sequence diagrams).
+- Add new packages to `requirements.txt` (anthropic, python-dotenv, and the PDF/Word libraries).
+- When done, update the README (move these from "Not built yet" into Features) and update
+  the "What works" section of this file.
+
+## Final presentation
+
+Status: a 15-slide PowerPoint was built on Nov 30, 2026 (due that night). Still to do: update the feature
+slides after the new features are built, write the demo script with a backup plan, and
+prepare likely Q&A answers.
 
 Instructions from the professor (the only guidelines given):
 - Submit **PowerPoint slides, no more than 15 slides**, by **Nov 30, 2026, 11:59 PM ET**.
