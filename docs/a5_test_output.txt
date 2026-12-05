@@ -1,0 +1,48 @@
+﻿============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\summe\Downloads\notevault-updated\notevault-main\.venv\Scripts\python.exe
+rootdir: C:\Users\summe\Downloads\notevault-updated\notevault-main
+configfile: pytest.ini
+testpaths: tests
+plugins: anyio-4.16.0
+collecting ... collected 38 items
+
+tests/component/test_ai_assistant.py::test_summary_is_saved_and_handwriting_text_is_added_to_the_note PASSED [  2%]
+tests/component/test_ai_assistant.py::test_blank_page_large_photo_new_summary_and_deleted_note PASSED [  5%]
+tests/component/test_ai_assistant.py::test_ai_service_unavailable_keeps_the_note_unchanged[no_key] PASSED [  7%]
+tests/component/test_ai_assistant.py::test_ai_service_unavailable_keeps_the_note_unchanged[no_internet] PASSED [ 10%]
+tests/component/test_ai_assistant.py::test_ai_service_unavailable_keeps_the_note_unchanged[rate_limit] PASSED [ 13%]
+tests/component/test_ai_assistant.py::test_ai_service_unavailable_keeps_the_note_unchanged[bad_key] PASSED [ 15%]
+tests/component/test_ai_assistant.py::test_ai_service_unavailable_keeps_the_note_unchanged[server_error] PASSED [ 18%]
+tests/component/test_ai_assistant.py::test_ai_service_unavailable_keeps_the_note_unchanged[refusal] PASSED [ 21%]
+tests/component/test_ai_assistant.py::test_unreadable_picture_is_reported_not_sent PASSED [ 23%]
+tests/component/test_autosave_sync.py::test_autosave_uploads_and_deletes_only_the_pending_copy PASSED [ 26%]
+tests/component/test_autosave_sync.py::test_autosave_offline_keeps_pending_copy_and_note_still_opens PASSED [ 28%]
+tests/component/test_autosave_sync.py::test_retry_pending_uploads_newest_copy_when_cloud_is_back PASSED [ 31%]
+tests/component/test_export_share.py::test_pdf_and_word_keep_formatting_pictures_and_summary PASSED [ 34%]
+tests/component/test_export_share.py::test_empty_note_odd_title_and_overlapping_styles PASSED [ 36%]
+tests/component/test_export_share.py::test_missing_picture_bad_folder_invalid_note_and_no_email_app PASSED [ 39%]
+tests/component/test_search_filter.py::test_keyword_search_across_all_notes PASSED [ 42%]
+tests/component/test_search_filter.py::test_search_within_subject_includes_nested_subjects PASSED [ 44%]
+tests/component/test_search_filter.py::test_tag_filter_without_matches_and_deleted_subject PASSED [ 47%]
+tests/component/test_subject_management.py::test_create_inside_rename_and_file_notes PASSED [ 50%]
+tests/component/test_subject_management.py::test_moving_a_subject_takes_sub_subjects_and_notes_along PASSED [ 52%]
+tests/component/test_subject_management.py::test_blocked_moves_bad_names_and_deleting_keeps_notes PASSED [ 55%]
+tests/system/test_end_to_end.py::test_s1_write_organize_format_sync_search_and_reopen PASSED [ 57%]
+tests/system/test_end_to_end.py::test_s2_photo_to_text_summary_export_and_email PASSED [ 60%]
+tests/system/test_end_to_end.py::test_s3_offline_ai_unavailable_invalid_input_then_back_online PASSED [ 63%]
+tests/system/test_end_to_end.py::test_s4_backup_to_chosen_cloud_folder_and_recover_when_missing PASSED [ 65%]
+tests/system/test_end_to_end.py::test_s5_subject_list_move_delete_and_email_fallback PASSED [ 68%]
+tests/unit/test_format_range.py::test_bold_is_applied_only_to_the_chosen_range PASSED [ 71%]
+tests/unit/test_format_range.py::test_range_at_line_end_and_overlapping_ranges PASSED [ 73%]
+tests/unit/test_format_range.py::test_invalid_ranges_are_rejected PASSED [ 76%]
+tests/unit/test_line_numbering.py::test_lines_are_numbered_and_renumbered_after_insert PASSED [ 78%]
+tests/unit/test_line_numbering.py::test_empty_note_and_very_long_line PASSED [ 81%]
+tests/unit/test_line_numbering.py::test_non_text_input_and_bad_line_number_are_rejected PASSED [ 84%]
+tests/unit/test_subject_nesting.py::test_add_child_subject PASSED        [ 86%]
+tests/unit/test_subject_nesting.py::test_three_level_nest_and_moving_a_subject PASSED [ 89%]
+tests/unit/test_subject_nesting.py::test_own_parent_cycle_and_empty_name_are_rejected PASSED [ 92%]
+tests/unit/test_tags_and_keywords.py::test_keyword_and_tag_match_ignoring_case PASSED [ 94%]
+tests/unit/test_tags_and_keywords.py::test_no_match_spaces_and_duplicate_tags PASSED [ 97%]
+tests/unit/test_tags_and_keywords.py::test_empty_keyword_and_invalid_tag_are_rejected PASSED [100%]
+
+============================= 38 passed in 19.75s =============================

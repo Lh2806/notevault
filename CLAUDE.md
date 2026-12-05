@@ -49,12 +49,27 @@ Key design decisions the team made:
    GitHub link. Exactly **18 tests: 12 unit (4 units x 3) and 6 component (2 components x 3)**.
    All 18 pass. Two bugs were found and fixed during testing (see `docs/TESTING_NOTES.md`).
    14 deliberate code breaks were each caught by at least one test.
-4. **Final Project Presentation (current)** — see below.
+4. **Final Project Presentation** — see below.
+5. **Assignment #5 — Final report and code release (due Dec 4, 2026)** — the "exactly 18
+   tests" rule no longer applies: tests may be added, but the 18 original tests must not be
+   changed or deleted. Required: at least 5 components x 3 component tests (normal, edge,
+   error; parts working together), at least 4 system (end-to-end) scenarios incl. one
+   failure case, output saved to `docs/a5_test_output.txt`, test tables in
+   `docs/A5_TEST_TABLES.md`, README and this file updated, code on a branch named
+   `final` on GitHub (never commit `.env`).
+   Status Dec 4: 38 tests, all pass (12 unit, 21 component runs over 5 components, 5 system).
+   New: components 3 AI assistant, 4 Export & share, 5 Subject management;
+   `tests/system/test_end_to_end.py` (S1–S5) drives the real window with a GuiDriver
+   (`tests/system/conftest.py`); `FakeAIClient` in `tests/fakes.py`; an autouse fixture in
+   `tests/conftest.py` stops any test from reading `.env` or using the real API.
+   6 deliberate code breaks were each caught. Manual GUI checks M1–M6 were done by the team
+   before the demo and passed (recorded in the tables). Branch `final` pushed Dec 4.
 
 ## NEXT TASK: add the remaining features (decided Dec 2, 2026)
 
 The team decided to build the features that are still missing, before the in-class demo.
 Build them in the app; do NOT change the 18 existing tests or the core classes' behavior.
+(Done Dec 2; see "What works" below.)
 
 1. **AI summary** — a "Summarize" button sends the note text to the Claude API (use a cheap
    Haiku model) and shows a short summary, saved with the note.
@@ -115,10 +130,17 @@ src/notevault/
     cloud.py                     CloudStorageClient interface
     errors.py                    NoteVault errors
     app.py                       tkinter window (added Nov 30 for the demo)
-    app_support.py               LocalFolderCloud (simulated cloud), ImageStore (photos),
-                                 editor <-> note conversion, sample notes
-tests/unit, tests/component      the 18 tests (do NOT add or remove tests; keep it at 18)
-tests/fakes.py                   FakeCloudStorage used by the tests
+    app_support.py               LocalFolderCloud (simulated cloud or a chosen OneDrive-style
+                                 folder), ImageStore (photos), NoteFontStore, SummaryStore,
+                                 AppSettings, editor <-> note conversion, sample notes
+    ai_service.py                AIService: summaries and handwriting-to-text (Claude API,
+                                 claude-haiku-5-5); AIUnavailableError (added Dec 2)
+    exporter.py                  export to PDF (fpdf2) and Word (python-docx), open the
+                                 email app with the file attached (added Dec 2)
+tests/unit, tests/component      the 18 original tests (never change or delete them) plus
+                                 the Assignment 5 component tests (AI, export, subjects)
+tests/system                     5 end-to-end scenarios through the real window
+tests/fakes.py                   FakeCloudStorage and FakeAIClient used by the tests
 docs/                            saved test runs and TESTING_NOTES.md
 notevault_data/                  created by the app: database, images, simulated cloud
 ```
@@ -129,8 +151,8 @@ notevault_data/                  created by the app: database, images, simulated
 python -m venv .venv
 .venv\Scripts\activate            (Mac: source .venv/bin/activate)
 python -m pip install -r requirements.txt
-python run_app.py                 the app
-python -m pytest -v               the 18 tests
+python run_app.py                 the app (re-launches itself with .venv if needed)
+python -m pytest -v               all 38 tests (the system tests open windows briefly)
 ```
 
 Delete `notevault_data/` to reset the app to the sample notes.
@@ -144,17 +166,52 @@ handwritten-note photos inline (right-click to resize: small/medium/large/extra 
 originals shown below, tags, keyword search and tag filter (also within a subject). The
 window has a Windows 11 style (rounded controls, toggle switch, black title bar).
 
+Added Dec 2, 2026 (the NEXT TASK above). Run and tested on Dec 2–4: the app starts, a real
+Claude summary call worked with the key in `.env`, and the automated tests cover all of it
+(with a fake AI). The manual steps M1–M6 in `docs/A5_TEST_TABLES.md` (real Claude calls,
+email app, OneDrive upload, look of exports, mouse use) were checked by the team before the
+demo and passed.
+- **AI summary:** "Summarize" button (second toolbar row) sends the note to Claude
+  (`claude-haiku-5-5`) and shows the summary in a box under the note. Saved per note in the
+  `note_summaries` table (SummaryStore) and included in exports.
+- **Handwriting to text:** after Insert photo the app asks "Convert to text?"; also in the
+  picture right-click menu and the "Convert to text" toolbar button. The text goes on new
+  lines right under the picture; the photo stays inline and in the originals strip.
+- **Export:** "Export PDF" (fpdf2, Arial from Windows fonts, Helvetica otherwise) and
+  "Export Word" (python-docx, in the note's font) keep bold/italic/underline, pictures,
+  tags and the summary.
+- **Email:** exports to `notevault_data/exports` and opens the email app with the file
+  attached through Simple MAPI (Outlook/Thunderbird). If that fails (webmail, new Outlook),
+  it opens a mailto: email and the file's folder so the user drags the file in.
+- **Real cloud backup:** View cloud > "Choose cloud folder..." points LocalFolderCloud at
+  `<OneDrive etc.>\NoteVault` (saved in the `app_settings` table), re-uploads all notes and
+  copies pictures to `pictures\`. A missing or unwritable folder raises
+  CloudUnavailableError, so notes stay pending like offline mode.
+- **Notes in any subject:** the New note dialog has a Subject dropdown (any subject,
+  parents included, or Unfiled). "Move to subject..." (note right-click menu, toolbar
+  button, or clicking the subject path under the title) moves an existing note. Only
+  `note.subject_id` is changed and saved through the normal autosave.
+- **Subject list shows notes:** each subject expands to list its notes (sub-subjects
+  first, then notes); notes with no subject are under an "Unfiled" row. Collapsed subjects
+  stay collapsed. Clicking a note opens it. Right-click a note: Rename / Move to subject /
+  Delete note. Right-click a subject: adds "Delete subject" (SubjectRepository.delete;
+  sub-subjects go too, notes are kept and become Unfiled). Delete key and F2 also work.
+- AI calls run on a background thread. No key, offline switch off, no internet, or an API
+  error shows "AI service unavailable". The key comes only from `.env` (`.env.example` is
+  the template).
+
 Tag filter note: the window matches part of a tag ("fin" finds "Final Exam") with its own
 code in `app.py`. The tested `SearchFilterService.filter_by_tag` still matches whole tag
 names only (that is what the 18 tests check). Per-note fonts and picture sizes are stored
 by `app_support.py` (NoteFontStore, ImageStore) on this computer, not in the cloud copy.
 
 Not real / not built yet:
-- The **cloud is simulated** by a local folder (`notevault_data/cloud`), like the fake cloud
-  in the tests. No real cloud service is connected.
-- Not built: handwriting-to-text conversion, AI summaries, export, email, user accounts,
-  moving notes between subjects, deleting subjects from the window, different fonts
-  inside one note.
+- By default the **cloud is simulated** by a local folder (`notevault_data/cloud`). Real
+  backup works only by choosing a folder that OneDrive/Google Drive/Dropbox syncs;
+  NoteVault does not talk to a cloud service's API itself.
+- Not built: user accounts, different fonts inside one note.
+- The new features are covered by the Assignment 5 component and system tests, with a fake
+  AI and a fake/temporary cloud (no real API calls in tests).
 - Known limits (from testing): set_text drops old formatting on rewritten lines; search
   does not match a phrase split across two lines; no conflict handling for two devices.
 

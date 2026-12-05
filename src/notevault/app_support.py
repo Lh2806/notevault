@@ -1,7 +1,10 @@
 """Helpers for the NoteVault desktop window (app.py).
 
 Everything here works without a screen, so it can be checked on its own:
-- LocalFolderCloud: a simulated Cloud Storage Service that writes to a folder
+- LocalFolderCloud: cloud storage through a folder (simulated, or a OneDrive-style
+  folder that a real cloud service syncs)
+- SummaryStore: the AI summary saved with each note
+- AppSettings: small settings such as the chosen cloud folder
 - ImageStore: remembers where handwritten-note pictures sit inside a note, and their size
 - NoteFontStore: remembers the font name and size chosen for each note
 - editor_dump_to_parts: turns the editor contents into lines, formatting and pictures
@@ -23,17 +26,31 @@ STYLES = FormatRange.STYLES  # ("bold", "italic", "underline")
 # ---------------------------------------------------------------- cloud
 
 class LocalFolderCloud(CloudStorageClient):
-    """Simulated cloud for the demo.
+    """Cloud storage through a folder.
 
-    Uploads are written as JSON files into a folder. Setting online = False acts
-    like the computer lost its internet connection, so uploads fail and NoteVault
-    keeps the temporary copy until the connection is back.
+    Uploads are written as JSON files into a folder. By default the folder is
+    notevault_data/cloud (a simulated cloud, like the fake cloud in the tests).
+    When the user chooses a folder that a cloud service syncs, such as their
+    OneDrive, Google Drive or Dropbox folder, that service uploads the files, so
+    the notes are really backed up online.
+
+    Setting online = False acts like the computer lost its internet connection,
+    so uploads fail and NoteVault keeps the temporary copy until the connection
+    is back. A folder that cannot be written (for example OneDrive was removed)
+    also counts as "cloud unavailable", so nothing is lost.
     """
+
+    PICTURES = "pictures"
 
     def __init__(self, folder):
         self.folder = folder
         self.online = True
         os.makedirs(folder, exist_ok=True)
+
+    def set_folder(self, folder):
+        """Use a different folder for the cloud (raises OSError if it cannot be made)."""
+        os.makedirs(folder, exist_ok=True)
+        self.folder = folder
 
     def upload(self, note_id, content):
         if not self.online:
@@ -44,17 +61,61 @@ class LocalFolderCloud(CloudStorageClient):
             "content": json.loads(content),
         }
         path = os.path.join(self.folder, f"{note_id}.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(record, f, indent=2)
+        try:
+            os.makedirs(self.folder, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(record, f, indent=2)
+        except OSError as e:
+            raise CloudUnavailableError(f"cloud folder could not be written ({e})")
+
+    def backup_pictures(self, source_folder, file_names):
+        """Copy note pictures into the cloud folder. Returns how many were copied."""
+        if not self.online:
+            return 0
+        target = os.path.join(self.folder, self.PICTURES)
+        copied = 0
+        try:
+            os.makedirs(target, exist_ok=True)
+            for name in file_names:
+                source = os.path.join(source_folder, name)
+                destination = os.path.join(target, name)
+                if os.path.exists(source) and not os.path.exists(destination):
+                    shutil.copyfile(source, destination)
+                    copied += 1
+        except OSError:
+            pass  # tried again at the next sync
+        return copied
 
     def list_uploads(self):
         """Every note in the cloud folder, newest upload first."""
         records = []
+        if not os.path.isdir(self.folder):
+            return records
         for name in os.listdir(self.folder):
             if name.endswith(".json"):
-                with open(os.path.join(self.folder, name), encoding="utf-8") as f:
-                    records.append(json.load(f))
-        return sorted(records, key=lambda r: r["uploaded_at"], reverse=True)
+                try:
+                    with open(os.path.join(self.folder, name), encoding="utf-8") as f:
+                        records.append(json.load(f))
+                except (OSError, ValueError):
+                    continue  # a file the cloud service is still downloading
+        return sorted(records, key=lambda r: r.get("uploaded_at", ""), reverse=True)
+
+
+def suggested_cloud_folders():
+    """Cloud-synced folders found on this computer, as (name, path)."""
+    home = os.path.expanduser("~")
+    found = []
+    for name, path in (
+        ("OneDrive", os.environ.get("OneDrive")),
+        ("OneDrive (school or work)", os.environ.get("OneDriveCommercial")),
+        ("Google Drive", os.path.join(home, "Google Drive")),
+        ("Google Drive", "G:\\My Drive"),
+        ("Dropbox", os.path.join(home, "Dropbox")),
+        ("iCloud Drive", os.path.join(home, "iCloudDrive")),
+    ):
+        if path and os.path.isdir(path) and path not in [p for _n, p in found]:
+            found.append((name, path))
+    return found
 
 
 # ---------------------------------------------------------------- pictures
@@ -122,6 +183,10 @@ class ImageStore:
         ).fetchall()
         return [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
 
+    def all_file_names(self):
+        """File names of every picture used in any note (for the cloud backup)."""
+        return [r[0] for r in self.conn.execute("SELECT DISTINCT file_name FROM note_images")]
+
 
 # ---------------------------------------------------------------- fonts
 
@@ -158,6 +223,80 @@ class NoteFontStore:
                 "size = excluded.size",
                 (note_id, family, size),
             )
+
+
+# ---------------------------------------------------------------- AI summaries
+
+class SummaryStore:
+    """The AI summary of each note, saved with the note in the database.
+
+    The summary is deleted together with its note.
+    """
+
+    SCHEMA = """
+    CREATE TABLE IF NOT EXISTS note_summaries (
+        note_id    TEXT PRIMARY KEY REFERENCES notes(note_id) ON DELETE CASCADE,
+        summary    TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    """
+
+    def __init__(self, database):
+        self.conn = database.conn
+        self.conn.executescript(self.SCHEMA)
+
+    def get(self, note_id):
+        """(summary, created_at) for the note, or None if it has no summary."""
+        row = self.conn.execute(
+            "SELECT summary, created_at FROM note_summaries WHERE note_id = ?", (note_id,)
+        ).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def set(self, note_id, summary):
+        created_at = datetime.now().strftime("%b %d, %Y %I:%M %p")
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO note_summaries (note_id, summary, created_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(note_id) DO UPDATE SET summary = excluded.summary, "
+                "created_at = excluded.created_at",
+                (note_id, summary, created_at),
+            )
+
+    def delete(self, note_id):
+        with self.conn:
+            self.conn.execute("DELETE FROM note_summaries WHERE note_id = ?", (note_id,))
+
+
+# ---------------------------------------------------------------- settings
+
+class AppSettings:
+    """Small app settings kept on this computer (for example the chosen cloud folder)."""
+
+    SCHEMA = """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    """
+
+    def __init__(self, database):
+        self.conn = database.conn
+        self.conn.executescript(self.SCHEMA)
+
+    def get(self, key, default=None):
+        row = self.conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set(self, key, value):
+        with self.conn:
+            if value is None:
+                self.conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+            else:
+                self.conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, value),
+                )
 
 
 # ---------------------------------------------------------------- editor <-> note
@@ -228,6 +367,14 @@ def all_subjects(database):
     """Every subject as (subject_id, name, parent_id), sorted by name."""
     rows = database.conn.execute(
         "SELECT subject_id, name, parent_id FROM subjects ORDER BY name"
+    ).fetchall()
+    return [(r[0], r[1], r[2]) for r in rows]
+
+
+def note_titles(database):
+    """Every note as (note_id, title, subject_id), sorted by title (for the subject list)."""
+    rows = database.conn.execute(
+        "SELECT note_id, title, subject_id FROM notes ORDER BY title COLLATE NOCASE"
     ).fetchall()
     return [(r[0], r[1], r[2]) for r in rows]
 

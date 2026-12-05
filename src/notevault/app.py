@@ -9,24 +9,35 @@ Run it with:  python run_app.py
 
 import ctypes
 import os
+import subprocess
 import sys
+import threading
 import tkinter as tk
 import tkinter.font as tkfont
+import webbrowser
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
+from types import SimpleNamespace
+from urllib.parse import quote
 
+from notevault.ai_service import AIService, AIUnavailableError
 from notevault.app_support import (
     STYLES,
+    AppSettings,
     ImageStore,
     LocalFolderCloud,
     NoteFontStore,
+    SummaryStore,
     all_subjects,
     apply_parts_to_note,
     delete_note,
     editor_dump_to_parts,
     load_sample_notes,
     note_formats,
+    note_titles,
+    suggested_cloud_folders,
 )
+from notevault.exporter import export_docx, export_pdf, open_in_mail_app, safe_file_name
 from notevault.errors import NoteNotFoundError, SubjectNotFoundError
 from notevault.models import Subject
 from notevault.note_manager import NoteManager
@@ -75,6 +86,12 @@ ICON_CLEAR = ""
 ICON_WARNING = ""
 ICON_SAVED = ""
 ICON_RENAME = ""
+ICON_SUMMARY = ""      # lightning bolt
+ICON_TEXT = ""         # document
+ICON_PDF = ""          # page
+ICON_WORD = ""         # document
+ICON_MAIL = ""         # mail
+ICON_FOLDER = ""       # folder
 
 AUTOSAVE_DELAY_MS = 1200
 INLINE_PHOTO_WIDTH = 320
@@ -86,6 +103,10 @@ FONT_SIZES = (9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36)
 PICTURE_SIZES = (("Small", 200), ("Medium", 320), ("Large", 480), ("Extra large", 680))
 ORIGINAL_THUMB_HEIGHT = 110
 ALL_NOTES = "__all__"
+UNFILED_NODE = "__unfiled__"     # subject list row for notes that have no subject
+NOTE_PREFIX = "note:"            # subject list rows for notes are "note:<note_id>"
+NOTE_BULLET = "•  "
+SUBJECT_TREE_MAX_ROWS = 10
 
 SCALE = 1.0              # display scaling, set in main()
 FONTS = {}               # filled in by setup_fonts()
@@ -157,6 +178,32 @@ def autohide(scrollbar, first, last):
         scrollbar.pack_forget()
     elif not scrollbar.winfo_ismapped():
         scrollbar.pack(side="right", fill="y", pady=px(4), before=scrollbar.master.winfo_children()[0])
+
+
+def open_path(path):
+    """Open a file or folder with the program the computer normally uses for it."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path])
+    except OSError as e:
+        messagebox.showerror("NoteVault", f"Could not open {path}\n\n{e}")
+
+
+def show_in_folder(path):
+    """Open the folder that holds a file, with the file selected where possible."""
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", path])
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(path)])
+    except OSError:
+        pass
 
 
 def center_over(window, parent):
@@ -472,12 +519,20 @@ class NoteVaultApp:
         self.db = Database(os.path.join(data_dir, "notevault.db"))
         self.note_repo = NoteRepository(self.db)
         self.subject_repo = SubjectRepository(self.db)
-        self.cloud = LocalFolderCloud(os.path.join(data_dir, "cloud"))
+        self.settings = AppSettings(self.db)
+        self.default_cloud = os.path.join(data_dir, "cloud")
+        self.cloud = LocalFolderCloud(self.default_cloud)
+        chosen_cloud = self.settings.get("cloud_folder")
+        if chosen_cloud:
+            # if the chosen folder (e.g. OneDrive) is missing, uploads wait as pending copies
+            self.cloud.folder = chosen_cloud
         self.sync = SyncService(self.note_repo, self.cloud)
         self.manager = NoteManager(self.note_repo, self.sync)
         self.search = SearchFilterService(self.note_repo, self.subject_repo)
         self.images = ImageStore(self.db, os.path.join(data_dir, "images"))
         self.fonts = NoteFontStore(self.db)
+        self.summaries = SummaryStore(self.db)
+        self.ai = AIService()
 
         if not self.note_repo.all():
             load_sample_notes(self.manager, self.subject_repo)
@@ -492,6 +547,7 @@ class NoteVaultApp:
         self.image_widths = {}               # image name in editor -> width shown
         self.autosave_job = None
         self.loading = False
+        self.ai_busy = False                 # one AI request at a time
         self.online_var = tk.BooleanVar(value=True)
         self.pill_on = selection_pill(RED)
         self.pill_off = selection_pill(None)
@@ -599,12 +655,20 @@ class NoteVaultApp:
         CommandButton(subject_head, icon=ICON_ADD, fallback="+", command=self.new_subject,
                       tooltip="New subject (goes inside the selected subject)",
                       bg=BG).pack(side="right", padx=px(2))
-        self.subject_tree = ttk.Treeview(left, show="tree", height=6, selectmode="browse",
+        tree_frame = tk.Frame(left, bg=BG)
+        tree_frame.pack(fill="x", padx=(px(8), pad))
+        self.subject_tree = ttk.Treeview(tree_frame, show="tree", height=6, selectmode="browse",
                                          style="Nav.Treeview")
-        self.subject_tree.pack(fill="x", padx=(px(8), pad))
+        tree_scroll = ttk.Scrollbar(tree_frame, command=self.subject_tree.yview,
+                                    style="Side.Vertical.TScrollbar")
+        self.subject_tree.configure(yscrollcommand=lambda a, b: autohide(tree_scroll, a, b))
+        self.subject_tree.pack(side="left", fill="x", expand=True)
+        self.subject_tree.tag_configure("note", foreground=SUBTLE)
         self.subject_tree.bind("<<TreeviewSelect>>", self.on_subject_selected)
         self.subject_tree.bind("<Button-3>", self.subject_menu)
-        self.subject_tree.bind("<F2>", lambda e: self.rename_subject())
+        self.subject_tree.bind("<F2>", lambda e: self.rename_tree_item())
+        self.subject_tree.bind("<Delete>", lambda e: self.delete_tree_item())
+        self.closed_rows = set()      # subjects the user collapsed in the list
 
         self.list_label = tk.Label(left, text="Notes", bg=BG, fg=SUBTLE, font=font("caption"))
         self.list_label.pack(anchor="w", padx=pad, pady=(px(12), px(2)))
@@ -635,8 +699,13 @@ class NoteVaultApp:
         self.title_entry.bind("<KeyRelease>", lambda e: self.schedule_autosave())
         self.title_entry.bind("<Return>", lambda e: self.text.focus_set())
         Tooltip(self.title_entry, "Click the title to rename the note")
-        self.subject_label = tk.Label(card, text="", bg=WHITE, fg=SUBTLE, font=font("small"))
+        self.subject_label = tk.Label(card, text="", bg=WHITE, fg=SUBTLE, font=font("small"),
+                                      cursor="hand2")
         self.subject_label.pack(anchor="w", padx=px(24), pady=(px(2), px(8)))
+        self.subject_label.bind("<Button-1>", lambda e: self.move_note())
+        self.subject_label.bind("<Enter>", lambda e: self.subject_label.configure(fg=RED))
+        self.subject_label.bind("<Leave>", lambda e: self.subject_label.configure(fg=SUBTLE))
+        Tooltip(self.subject_label, "Click to move this note to another subject")
 
         toolbar = tk.Frame(card, bg=WHITE)
         toolbar.pack(fill="x", padx=px(16), pady=(0, px(6)))
@@ -669,8 +738,29 @@ class NoteVaultApp:
                       icon_fg=RED, tooltip="Delete this note").pack(side="right")
         CommandButton(toolbar, icon=ICON_RENAME, fallback="Rename", command=self.rename_note,
                       tooltip="Rename this note (F2)").pack(side="right", padx=px(1))
+        CommandButton(toolbar, icon=ICON_MOVE, fallback="Move", command=self.move_note,
+                      tooltip="Move this note to a subject").pack(side="right", padx=px(1))
         self.tags_frame = tk.Frame(toolbar, bg=WHITE)
         self.tags_frame.pack(side="left", padx=px(10))
+
+        # ---- second row: AI, export and sharing
+        tools = tk.Frame(card, bg=WHITE)
+        tools.pack(fill="x", padx=px(16), pady=(0, px(6)))
+        CommandButton(tools, "Summarize", ICON_SUMMARY, self.summarize_note,
+                      tooltip="Ask AI (Claude) for a short summary of this note.\n"
+                              "The summary is saved with the note.").pack(side="left", padx=px(1))
+        self.convert_button = CommandButton(
+            tools, "Convert to text", ICON_TEXT, self.convert_from_toolbar,
+            tooltip="Turn the handwriting in a picture into typed text.\n"
+                    "The photo stays in the note.")
+        self.convert_button.pack(side="left", padx=px(1))
+        tk.Frame(tools, bg=STROKE, width=1).pack(side="left", fill="y", padx=px(8), pady=px(6))
+        CommandButton(tools, "Export PDF", ICON_PDF, lambda: self.export_note("pdf"),
+                      tooltip="Save this note as a PDF file").pack(side="left", padx=px(1))
+        CommandButton(tools, "Export Word", ICON_WORD, lambda: self.export_note("docx"),
+                      tooltip="Save this note as a Word document (.docx)").pack(side="left", padx=px(1))
+        CommandButton(tools, "Email", ICON_MAIL, self.email_note,
+                      tooltip="Open this note in your email app, ready to send").pack(side="left", padx=px(1))
 
         tk.Frame(card, bg=STROKE, height=1).pack(fill="x")
 
@@ -685,6 +775,26 @@ class NoteVaultApp:
 
         editor_frame = tk.Frame(card, bg=WHITE)
         editor_frame.pack(fill="both", expand=True, padx=(px(6), px(4)), pady=px(4))
+        self.editor_frame = editor_frame
+
+        # ---- AI summary (shown between the note and the pictures when the note has one)
+        self.summary_box = tk.Frame(card, bg=WHITE)
+        tk.Frame(self.summary_box, bg=STROKE, height=1).pack(fill="x")
+        summary_head = tk.Frame(self.summary_box, bg=WHITE)
+        summary_head.pack(fill="x", padx=px(22), pady=(px(8), 0))
+        tk.Label(summary_head, text="AI summary", bg=WHITE, fg=RED,
+                 font=font("caption")).pack(side="left")
+        self.summary_time = tk.Label(summary_head, text="", bg=WHITE, fg=PLACEHOLDER,
+                                     font=font("small"))
+        self.summary_time.pack(side="left", padx=px(8))
+        CommandButton(summary_head, icon=ICON_CLEAR, fallback="Remove", command=self.remove_summary,
+                      tooltip="Remove the summary from this note").pack(side="right")
+        self.summary_text = tk.Label(self.summary_box, text="", bg=WHITE, fg=BLACK,
+                                     font=font("body"), justify="left", anchor="w",
+                                     wraplength=px(600))
+        self.summary_text.pack(fill="x", padx=px(22), pady=(px(2), px(10)))
+        self.summary_box.bind("<Configure>", lambda e: self.summary_text.configure(
+            wraplength=max(px(200), e.width - px(50))))
         self.text = tk.Text(editor_frame, wrap="word", undo=True, font=font("editor"),
                             relief="flat", bd=0, highlightthickness=0, padx=px(10), pady=px(8),
                             spacing1=px(3), spacing3=px(3), fg=BLACK, bg=WHITE,
@@ -786,24 +896,56 @@ class NoteVaultApp:
     # ================================================================ subjects
 
     def refresh_subjects(self):
+        """Subjects with their notes listed under them (click the arrow to show or hide)."""
         tree = self.subject_tree
+
+        def remember(parent):                # keep collapsed subjects collapsed
+            for iid in tree.get_children(parent):
+                if tree.get_children(iid):
+                    if tree.item(iid, "open"):
+                        self.closed_rows.discard(iid)
+                    else:
+                        self.closed_rows.add(iid)
+                    remember(iid)
+
+        remember("")
         tree.delete(*tree.get_children())
         tree.insert("", "end", iid=ALL_NOTES, text="  All notes", open=True, image=self.pill_off)
-        rows = all_subjects(self.db)
         children = {}
-        for subject_id, name, parent_id in rows:
+        for subject_id, name, parent_id in all_subjects(self.db):
             children.setdefault(parent_id, []).append((subject_id, name))
+        notes = {}
+        for note_id, title, subject_id in note_titles(self.db):
+            notes.setdefault(subject_id, []).append((note_id, title))
+
+        def add_notes(parent_iid, subject_id):
+            for note_id, title in notes.get(subject_id, []):
+                tree.insert(parent_iid, "end", iid=NOTE_PREFIX + note_id,
+                            text=NOTE_BULLET + title, image=self.pill_off, tags=("note",))
 
         def add(parent_iid, parent_id):
             for subject_id, name in children.get(parent_id, []):
-                tree.insert(parent_iid, "end", iid=subject_id, text="  " + name, open=True,
-                            image=self.pill_off)
-                add(subject_id, subject_id)
+                tree.insert(parent_iid, "end", iid=subject_id, text="  " + name,
+                            open=subject_id not in self.closed_rows, image=self.pill_off)
+                add(subject_id, subject_id)       # sub-subjects first, then the notes
+                add_notes(subject_id, subject_id)
 
         add("", None)
-        rows_shown = len(rows) + 1
-        tree.configure(height=max(3, min(rows_shown, 8)))
-        select = self.current_subject or ALL_NOTES
+        if notes.get(None):
+            tree.insert("", "end", iid=UNFILED_NODE, text="  Unfiled",
+                        open=UNFILED_NODE not in self.closed_rows, image=self.pill_off)
+            add_notes(UNFILED_NODE, None)
+        elif self.list_mode == "unfiled":
+            self.list_mode = "browse"
+
+        def count(parent):
+            return sum(1 + count(i) for i in tree.get_children(parent))
+
+        tree.configure(height=max(3, min(count(""), SUBJECT_TREE_MAX_ROWS)))
+        if self.list_mode == "unfiled":
+            select = UNFILED_NODE
+        else:
+            select = self.current_subject or ALL_NOTES
         if tree.exists(select):
             tree.selection_set(select)
             tree.see(select)
@@ -818,11 +960,78 @@ class NoteVaultApp:
         if not selected:
             return
         iid = selected[0]
+        if iid.startswith(NOTE_PREFIX):
+            self.select_tree_note(iid)
+            return
+        if iid == UNFILED_NODE:
+            if self.list_mode != "unfiled":
+                self.current_subject = None
+                self.list_mode = "unfiled"
+                self.refresh_note_list()
+            return
         new_subject = None if iid == ALL_NOTES else iid
         if new_subject != self.current_subject or self.list_mode != "browse":
             self.current_subject = new_subject
             self.list_mode = "browse"
             self.refresh_note_list()
+
+    def select_tree_note(self, iid):
+        """A note was clicked in the subject list: open it and show its subject's notes."""
+        note_id = iid[len(NOTE_PREFIX):]
+        if self.current_note is None or self.current_note.note_id != note_id:
+            self.open_note(note_id)
+        parent = self.subject_tree.parent(iid)
+        if parent == UNFILED_NODE:
+            self.current_subject, self.list_mode = None, "unfiled"
+        else:
+            self.current_subject, self.list_mode = parent, "browse"
+        self.refresh_note_list()
+
+    def rename_tree_item(self):
+        selected = self.subject_tree.selection()
+        if selected and selected[0].startswith(NOTE_PREFIX):
+            self.rename_note()
+        else:
+            self.rename_subject()
+
+    def delete_tree_item(self):
+        """Delete key in the subject list: delete the selected note or subject."""
+        selected = self.subject_tree.selection()
+        if not selected or selected[0] in (ALL_NOTES, UNFILED_NODE):
+            return
+        if selected[0].startswith(NOTE_PREFIX):
+            self.delete_current_note()
+        else:
+            self.delete_subject()
+
+    def delete_subject(self):
+        """Delete the selected subject and the subjects inside it. Notes are kept (Unfiled)."""
+        if self.current_subject is None:
+            messagebox.showinfo("Delete subject", "Select the subject you want to delete first.")
+            return
+        subject = self.subject_repo.get(self.current_subject)
+        inside = self.subject_repo.descendant_ids(subject.subject_id)
+        removed = {subject.subject_id, *inside}
+        note_count = len(self.note_repo.find_by_subjects(removed))
+        message = f"Delete the subject \"{subject.name}\""
+        if inside:
+            message += f" and the {len(inside)} subject(s) inside it"
+        message += "?"
+        if note_count:
+            message += f"\n\nIts {note_count} note(s) will not be deleted. They move to Unfiled."
+        if not messagebox.askyesno("Delete subject", message):
+            return
+        self.save_now()
+        self.subject_repo.delete(subject.subject_id)
+        if self.current_note is not None and self.current_note.subject_id in removed:
+            self.current_note.subject_id = None   # matches the database (the note is Unfiled now)
+        self.current_subject = None
+        self.list_mode = "browse"
+        self.refresh_subjects()
+        self.refresh_note_list()
+        if self.current_note is not None:
+            self.show_note_details()
+        self.local_status.config(text=f"Deleted subject {subject.name}")
 
     def new_subject(self):
         parent = self.subject_repo.get(self.current_subject) if self.current_subject else None
@@ -861,6 +1070,14 @@ class NoteVaultApp:
         if not iid:
             return
         self.subject_tree.selection_set(iid)
+        if iid.startswith(NOTE_PREFIX):
+            self.select_tree_note(iid)
+            self.popup_menu(event, [("Rename note", self.rename_note),
+                                    ("Move to subject...", self.move_note), None,
+                                    ("Delete note", self.delete_current_note)])
+            return
+        if iid == UNFILED_NODE:
+            return
         new_subject = None if iid == ALL_NOTES else iid
         if new_subject != self.current_subject or self.list_mode != "browse":
             self.current_subject = new_subject
@@ -870,7 +1087,8 @@ class NoteVaultApp:
             items = [("New subject", self.new_subject)]
         else:
             items = [("New subject inside", self.new_subject), None,
-                     ("Rename", self.rename_subject), ("Move to...", self.move_subject)]
+                     ("Rename", self.rename_subject), ("Move to...", self.move_subject), None,
+                     ("Delete subject", self.delete_subject)]
         self.popup_menu(event, items)
 
     def move_subject(self):
@@ -913,6 +1131,9 @@ class NoteVaultApp:
     # ================================================================ note list
 
     def refresh_note_list(self, notes=None, label=None):
+        if notes is None and self.list_mode == "unfiled":
+            notes = [note for note in self.note_repo.all() if note.subject_id is None]
+            label = f"Notes  ·  Unfiled  ({len(notes)})"
         if notes is None:
             if self.current_subject is None:
                 notes = self.note_repo.all()
@@ -954,8 +1175,61 @@ class NoteVaultApp:
         note_id = self.list_note_ids[int(iid[1:])]
         if self.current_note is None or note_id != self.current_note.note_id:
             self.open_note(note_id)
-        self.popup_menu(event, [("Rename", self.rename_note), None,
+        self.popup_menu(event, [("Rename", self.rename_note),
+                                ("Move to subject...", self.move_note), None,
                                 ("Delete", self.delete_current_note)])
+
+    UNFILED = "(Unfiled - no subject)"
+
+    def subject_choices(self):
+        """{shown name: subject_id} for every subject (full path, e.g. "Software
+        Engineering / Week 5"), plus Unfiled. Returns (choices, names in display order)."""
+        choices = {self.UNFILED: None}
+        for subject_id, _name, _parent in all_subjects(self.db):
+            choices[self.subject_repo.get(subject_id).path()] = subject_id
+        names = sorted(choices, key=lambda c: (c != self.UNFILED, c.lower()))
+        return choices, names
+
+    def subject_display_name(self, choices, subject_id):
+        for name, sid in choices.items():
+            if sid == subject_id:
+                return name
+        return self.UNFILED
+
+    def move_note(self):
+        """Put the open note into a subject (any subject, including parent subjects)."""
+        if self.current_note is None:
+            return
+        self.save_now()
+        note = self.current_note
+        choices, names = self.subject_choices()
+        window, content, footer = self.dialog(
+            "Move note", f"Move \"{note.title}\"", "Choose the subject this note belongs to.")
+        box = ttk.Combobox(content, values=names, state="readonly", width=42, font=font("body"))
+        box.set(self.subject_display_name(choices, note.subject_id))
+        box.pack(fill="x", pady=(px(14), 0))
+
+        def do_move(_event=None):
+            chosen = box.get()
+            target_id = choices[chosen]
+            window.destroy()
+            if target_id == note.subject_id:
+                return
+            note.subject_id = target_id
+            self.save_now(force=True)
+            # show the note in its new subject
+            self.current_subject = target_id
+            self.list_mode = "browse"
+            self.refresh_subjects()
+            self.refresh_note_list()
+            self.show_note_details()
+            self.local_status.config(text=f"Moved to {chosen if target_id else 'Unfiled'}")
+
+        box.bind("<Return>", do_move)
+        ttk.Button(footer, text="Move", style="Accent.TButton", width=12, command=do_move).pack(
+            side="right", padx=(px(8), px(24)), pady=px(16))
+        ttk.Button(footer, text="Cancel", width=12, command=window.destroy).pack(side="right", pady=px(16))
+        self.show_dialog(window, box)
 
     def rename_note(self):
         if self.current_note is None:
@@ -969,13 +1243,39 @@ class NoteVaultApp:
         self.save_now(force=True)
 
     def new_note(self):
-        where =self.subject_name(self.current_subject) if self.current_subject else "Unfiled"
-        title = self.ask_string("New note", "New note", f"Subject: {where}")
+        """Ask for a title and a subject (any subject, starting with the selected one)."""
+        choices, names = self.subject_choices()
+        window, content, footer = self.dialog("New note", "New note")
+        tk.Label(content, text="Title", bg=WHITE, fg=SUBTLE, font=font("caption")).pack(
+            anchor="w", pady=(px(12), 0))
+        entry = ttk.Entry(content, width=44)
+        entry.pack(fill="x", pady=(px(4), 0))
+        tk.Label(content, text="Subject", bg=WHITE, fg=SUBTLE, font=font("caption")).pack(
+            anchor="w", pady=(px(12), 0))
+        box = ttk.Combobox(content, values=names, state="readonly", width=42, font=font("body"))
+        box.set(self.subject_display_name(choices, self.current_subject))
+        box.pack(fill="x", pady=(px(4), 0))
+        result = {}
+
+        def ok(_event=None):
+            result["title"] = entry.get()
+            result["subject_id"] = choices[box.get()]
+            window.destroy()
+
+        entry.bind("<Return>", ok)
+        ttk.Button(footer, text="Create", style="Accent.TButton", width=12, command=ok).pack(
+            side="right", padx=(px(8), px(24)), pady=px(16))
+        ttk.Button(footer, text="Cancel", width=12, command=window.destroy).pack(side="right", pady=px(16))
+        self.show_dialog(window, entry)
+
+        title = result.get("title")
         if not title or not title.strip():
             return
         self.save_now()
-        note = self.manager.create_note(title.strip(), subject_id=self.current_subject)
+        note = self.manager.create_note(title.strip(), subject_id=result["subject_id"])
         self.manager.autosave(note)
+        self.current_subject = result["subject_id"]   # show the subject the note went into
+        self.refresh_subjects()
         self.list_mode = "browse"
         self.current_note = note
         self.refresh_note_list()
@@ -990,6 +1290,7 @@ class NoteVaultApp:
         self.cancel_autosave()
         delete_note(self.db, self.current_note.note_id)
         self.current_note = None
+        self.refresh_subjects()
         self.refresh_note_list()
         self.clear_editor()
         if self.list_note_ids:
@@ -1057,6 +1358,7 @@ class NoteVaultApp:
         self.subject_label.config(text="")
         self.local_status.config(text="")
         self.refresh_originals()
+        self.show_summary()
 
     def open_note(self, note_id):
         self.save_now()
@@ -1097,6 +1399,7 @@ class NoteVaultApp:
         self.loading = False
         self.show_note_details()
         self.refresh_originals()
+        self.show_summary()
         self.highlight_current_note()
         self.local_status.config(text="Opened from this computer (works offline)")
         self.gutter.redraw()
@@ -1241,7 +1544,12 @@ class NoteVaultApp:
         self.image_widths[image_id] = None
         self.save_now(force=True)
         self.refresh_originals()
+        self.cloud.backup_pictures(self.images.folder, [file_name])
         self.local_status.config(text="Picture added. Right-click it to change its size.")
+        if messagebox.askyesno("Convert to text",
+                               "Convert the handwriting in this picture to typed text?\n\n"
+                               "The text goes under the picture, and the photo stays in the note."):
+            self.convert_picture(image_id)
 
     def picture_at(self, x, y):
         """Name of the picture under the mouse in the editor, or None."""
@@ -1262,7 +1570,8 @@ class NoteVaultApp:
         items = [(("✓  " if width == current else "     ") + f"{label}  ({width} px wide)",
                   lambda w=width: self.resize_picture(name, w))
                  for label, width in PICTURE_SIZES]
-        items += [None, ("     Remove picture from note", lambda: self.remove_picture(name))]
+        items += [None, ("     Convert handwriting to text", lambda: self.convert_picture(name)),
+                  ("     Remove picture from note", lambda: self.remove_picture(name))]
         self.popup_menu(event, items)
         return "break"
 
@@ -1306,6 +1615,264 @@ class NoteVaultApp:
         color_title_bar(window)
         photo = self.load_photo(file_name, max_width=1000, max_height=700)
         tk.Label(window, image=photo, bg=BLACK).pack(padx=px(12), pady=px(12))
+
+    # ================================================================ background work
+
+    def run_in_background(self, work, done):
+        """Run work() on another thread so the window does not freeze, then call
+        done(result, error) back on the window's thread."""
+        result = {}
+
+        def worker():
+            try:
+                result["value"] = work()
+            except Exception as e:  # handed to done(), never crashes the app
+                result["error"] = e
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+
+        def check():
+            if thread.is_alive():
+                self.root.after(100, check)
+            else:
+                done(result.get("value"), result.get("error"))
+
+        self.root.after(100, check)
+
+    # ================================================================ AI (Claude API)
+
+    def ai_start(self, status):
+        """Returns False if the AI cannot be asked right now."""
+        if self.ai_busy:
+            messagebox.showinfo("AI", "Please wait, the AI is still working on the last request.")
+            return False
+        if not self.cloud.online:
+            self.ai_failed(AIUnavailableError("No internet connection (offline mode)."))
+            return False
+        self.ai_busy = True
+        self.local_status.config(text=status)
+        self.root.configure(cursor="watch")
+        return True
+
+    def ai_finish(self):
+        self.ai_busy = False
+        self.root.configure(cursor="")
+
+    def ai_failed(self, error):
+        """The alt path from the design: show "AI service unavailable" instead of crashing."""
+        if isinstance(error, AIUnavailableError):
+            reason = str(error)
+        else:
+            reason = "Something went wrong while asking the AI. Try again later."
+        self.local_status.config(text="AI service unavailable")
+        messagebox.showwarning("AI service unavailable",
+                               f"AI service unavailable.\n\n{reason}\n\nYour note is still saved.")
+
+    def summarize_note(self):
+        if self.current_note is None:
+            return
+        self.save_now(force=True)
+        note = self.current_note
+        text = note.text.strip()
+        if not text:
+            messagebox.showinfo("Summarize", "This note has no text to summarize yet.")
+            return
+        if not self.ai_start("Asking AI for a summary..."):
+            return
+        note_id, title = note.note_id, note.title
+
+        def done(summary, error):
+            self.ai_finish()
+            if error is not None:
+                self.ai_failed(error)
+                return
+            self.summaries.set(note_id, summary)
+            if self.current_note is not None and self.current_note.note_id == note_id:
+                self.show_summary()
+                self.local_status.config(text="Summary saved with the note")
+
+        self.run_in_background(lambda: self.ai.summarize(title, text), done)
+
+    def show_summary(self):
+        """Show the saved summary of the open note, or hide the box if it has none."""
+        saved = self.summaries.get(self.current_note.note_id) if self.current_note else None
+        if not saved:
+            self.summary_box.pack_forget()
+            return
+        summary, created_at = saved
+        self.summary_text.config(text=summary)
+        self.summary_time.config(text=f"made {created_at}")
+        if not self.summary_box.winfo_ismapped():
+            self.summary_box.pack(fill="x", side="bottom", before=self.editor_frame)
+
+    def remove_summary(self):
+        if self.current_note is None:
+            return
+        if messagebox.askyesno("Remove summary", "Remove the AI summary from this note?"):
+            self.summaries.delete(self.current_note.note_id)
+            self.show_summary()
+
+    def pictures_in_editor(self):
+        """Names of the pictures in the open note, in order."""
+        return [name for _key, name, _index in self.text.dump("1.0", "end", image=True)
+                if name in self.image_files]
+
+    def convert_from_toolbar(self):
+        if self.current_note is None:
+            return
+        names = self.pictures_in_editor()
+        if not names:
+            messagebox.showinfo("Convert to text", "Insert a photo of handwritten notes first.")
+        elif len(names) == 1:
+            self.convert_picture(names[0])
+        else:
+            button = self.convert_button
+            spot = SimpleNamespace(x_root=button.winfo_rootx(),
+                                   y_root=button.winfo_rooty() + button.winfo_height())
+            items = [(f"Picture {i}  (line {self.text.index(name).split('.')[0]})",
+                      lambda n=name: self.convert_picture(n))
+                     for i, name in enumerate(names, start=1)]
+            self.popup_menu(spot, items)
+
+    def convert_picture(self, name):
+        """Send the picture to the AI and put the handwriting under it as typed text."""
+        if self.current_note is None or name not in self.image_files:
+            return
+        if not self.ai_start("Reading the handwriting..."):
+            return
+        note_id = self.current_note.note_id
+        path = self.images.path_for(self.image_files[name])
+
+        def done(text, error):
+            self.ai_finish()
+            if error is not None:
+                self.ai_failed(error)
+                return
+            if not text:
+                self.local_status.config(text="No handwriting found")
+                messagebox.showinfo("Convert to text", "No handwriting was found in this picture.")
+                return
+            still_open = (self.current_note is not None and self.current_note.note_id == note_id
+                          and name in self.pictures_in_editor())
+            if not still_open:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(text)
+                messagebox.showinfo("Convert to text", "The note is no longer open, so the text "
+                                    "was copied instead. Paste it with Ctrl+V.")
+                return
+            after = self.text.index(f"{name} + 1c")
+            block = "\n" + text
+            if self.text.get(after) != "\n":   # more text after the picture on that line
+                block += "\n"
+            self.text.insert(after, block)
+            self.text.see(after)
+            self.schedule_autosave()
+            self.local_status.config(text="Handwriting converted to text. The photo stays in the note.")
+
+        self.run_in_background(lambda: self.ai.handwriting_to_text(path), done)
+
+    # ================================================================ export and email
+
+    def write_export(self, kind, path):
+        """Write the open note to path as "pdf" or "docx"."""
+        note = self.current_note
+        images = self.images.for_note(note.note_id)
+        saved = self.summaries.get(note.note_id)
+        summary = saved[0] if saved else None
+        family, size = self.fonts.get(note.note_id) or DEFAULT_NOTE_FONT
+        if kind == "pdf":
+            export_pdf(path, note, images, self.images.folder, summary, font_size=size)
+        else:
+            export_docx(path, note, images, self.images.folder, summary, font=(family, size))
+
+    def try_export(self, kind, path):
+        """Export and report problems in a message. Returns True if it worked."""
+        try:
+            self.write_export(kind, path)
+        except ImportError:
+            messagebox.showerror("Export", "Export needs extra packages. Run:\n\n"
+                                 "python -m pip install -r requirements.txt")
+            return False
+        except PermissionError:
+            messagebox.showerror("Export", "The file could not be saved. If it is open in "
+                                 "another program, close it and try again.")
+            return False
+        except Exception as e:
+            messagebox.showerror("Export", f"The note could not be exported.\n\n{e}")
+            return False
+        return True
+
+    def export_note(self, kind):
+        if self.current_note is None:
+            return
+        self.save_now(force=True)
+        ext = ".pdf" if kind == "pdf" else ".docx"
+        types = [("PDF file", "*.pdf")] if kind == "pdf" else [("Word document", "*.docx")]
+        path = filedialog.asksaveasfilename(
+            title="Export as PDF" if kind == "pdf" else "Export as Word document",
+            defaultextension=ext, filetypes=types,
+            initialfile=safe_file_name(self.current_note.title) + ext)
+        if not path or not self.try_export(kind, path):
+            return
+        self.local_status.config(text=f"Exported to {os.path.basename(path)}")
+        if messagebox.askyesno("Export", f"Saved as {os.path.basename(path)}.\n\nOpen it now?"):
+            open_path(path)
+
+    def ask_attachment_kind(self):
+        """Ask whether to attach the note as PDF or Word. Returns "pdf", "docx" or None."""
+        window, content, footer = self.dialog("Share by email", "Share by email",
+                                              "How should the note be attached?")
+        result = {}
+
+        def pick(kind):
+            result["kind"] = kind
+            window.destroy()
+
+        pdf_button = ttk.Button(footer, text="PDF", style="Accent.TButton", width=12,
+                                command=lambda: pick("pdf"))
+        ttk.Button(footer, text="Cancel", width=10, command=window.destroy).pack(
+            side="right", padx=(px(8), px(24)), pady=px(16))
+        ttk.Button(footer, text="Word", width=12, command=lambda: pick("docx")).pack(
+            side="right", pady=px(16))
+        pdf_button.pack(side="right", padx=px(8), pady=px(16))
+        self.show_dialog(window, pdf_button)
+        return result.get("kind")
+
+    def email_note(self):
+        if self.current_note is None:
+            return
+        kind = self.ask_attachment_kind()
+        if kind is None:
+            return
+        self.save_now(force=True)
+        title = self.current_note.title
+        folder = os.path.join(self.data_dir, "exports")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, safe_file_name(title) + (".pdf" if kind == "pdf" else ".docx"))
+        if not self.try_export(kind, path):
+            return
+        subject = f"NoteVault note: {title}"
+        body = f"Hi,\n\nHere are my notes on \"{title}\" (attached).\n\nSent from NoteVault"
+        self.local_status.config(text="Opening your email app...")
+
+        def done(opened, _error):
+            if opened:
+                self.local_status.config(text="Email ready in your email app")
+            else:
+                self.email_fallback(path, subject, body)
+
+        self.run_in_background(lambda: open_in_mail_app(path, subject, body), done)
+
+    def email_fallback(self, path, subject, body):
+        """No email app took the attachment: open a new email and show the file to drag in."""
+        webbrowser.open(f"mailto:?subject={quote(subject)}&body={quote(body)}")
+        show_in_folder(path)
+        self.local_status.config(text="Attach the exported file to the new email")
+        messagebox.showinfo("Share by email",
+                            "A new email was opened, but your email app could not attach the "
+                            "file by itself.\n\nThe folder with the file is now open. Drag "
+                            f"\"{os.path.basename(path)}\" into the email to attach it.")
 
     # ================================================================ autosave
 
@@ -1356,7 +1923,10 @@ class NoteVaultApp:
         now = datetime.now().strftime("%I:%M:%S %p").lstrip("0")
         self.local_status.config(text=f"Saved on this computer at {now}")
         self.refresh_originals()
-        if self.list_mode == "browse":
+        tree_row = NOTE_PREFIX + note.note_id
+        if self.subject_tree.exists(tree_row):      # keep the name right in the subject list
+            self.subject_tree.item(tree_row, text=NOTE_BULLET + note.title)
+        if self.list_mode in ("browse", "unfiled"):
             self.refresh_note_list()
         elif note.note_id in self.list_note_ids:   # keep a renamed note's name right in search results
             iid = f"n{self.list_note_ids.index(note.note_id)}"
@@ -1375,6 +1945,7 @@ class NoteVaultApp:
     def sync_now(self, quiet=False):
         self.save_now()
         count = self.sync.retry_pending()
+        self.cloud.backup_pictures(self.images.folder, self.images.all_file_names())
         self.update_cloud_status()
         if not quiet:
             if not self.cloud.online:
@@ -1394,16 +1965,40 @@ class NoteVaultApp:
         self.cloud_icon.config(text=icon if ICON_FONT else symbol, fg=color)
         self.cloud_text.config(text=text, fg=color)
 
+    def using_real_cloud(self):
+        return os.path.normcase(os.path.abspath(self.cloud.folder)) != \
+            os.path.normcase(os.path.abspath(self.default_cloud))
+
     def show_cloud(self):
         window = tk.Toplevel(self.root)
-        window.title("Cloud storage (simulated)")
-        window.geometry(f"{px(600)}x{px(400)}")
+        window.title("Cloud storage")
+        window.geometry(f"{px(640)}x{px(460)}")
         window.configure(bg=WHITE)
         window.transient(self.root)
         tk.Label(window, text="Notes in the cloud", bg=WHITE, fg=BLACK,
                  font=font("subtitle")).pack(anchor="w", padx=px(20), pady=(px(16), 0))
-        tk.Label(window, text=f"Simulated cloud folder: {self.cloud.folder}", bg=WHITE, fg=SUBTLE,
-                 font=font("small"), wraplength=px(560), justify="left").pack(anchor="w", padx=px(20))
+        if self.using_real_cloud():
+            where = (f"Cloud folder: {self.cloud.folder}\nYour cloud service (for example "
+                     "OneDrive) uploads this folder to the internet automatically.")
+        else:
+            where = (f"Simulated cloud folder: {self.cloud.folder}\nChoose your OneDrive, "
+                     "Google Drive or Dropbox folder to back up to the real cloud.")
+        tk.Label(window, text=where, bg=WHITE, fg=SUBTLE, font=font("small"),
+                 wraplength=px(600), justify="left").pack(anchor="w", padx=px(20))
+
+        buttons = tk.Frame(window, bg=WHITE)
+        buttons.pack(fill="x", padx=px(16), pady=(px(8), 0))
+        CommandButton(buttons, "Choose cloud folder...", ICON_CLOUD,
+                      lambda: self.choose_cloud_folder(window),
+                      tooltip="Back up to a folder your cloud service syncs, such as OneDrive"
+                      ).pack(side="left", padx=px(2))
+        CommandButton(buttons, "Open folder", ICON_FOLDER,
+                      lambda: open_path(self.cloud.folder)).pack(side="left", padx=px(2))
+        if self.using_real_cloud():
+            CommandButton(buttons, "Use simulated cloud", ICON_SYNC,
+                          lambda: self.change_cloud_folder(self.default_cloud, window)
+                          ).pack(side="left", padx=px(2))
+
         frame = tk.Frame(window, bg=WHITE, highlightthickness=1, highlightbackground=STROKE)
         frame.pack(fill="both", expand=True, padx=px(20), pady=px(14))
         tree = ttk.Treeview(frame, columns=("title", "time"), show="headings")
@@ -1415,8 +2010,46 @@ class NoteVaultApp:
         tree.configure(yscrollcommand=lambda a, b: autohide(scroll, a, b))
         tree.pack(fill="both", expand=True)
         for record in self.cloud.list_uploads():
-            tree.insert("", "end", values=("  " + record["content"]["title"], record["uploaded_at"]))
+            title = record.get("content", {}).get("title", "(no title)")
+            tree.insert("", "end", values=("  " + title, record.get("uploaded_at", "")))
         center_over(window, self.root)
+
+    def choose_cloud_folder(self, cloud_window):
+        found = suggested_cloud_folders()
+        hint = ("Found on this computer: " + ", ".join(name for name, _p in found)
+                if found else "No OneDrive, Google Drive or Dropbox folder was found.")
+        folder = filedialog.askdirectory(
+            parent=cloud_window, mustexist=True,
+            title=f"Choose your cloud folder (for example OneDrive). {hint}",
+            initialdir=found[0][1] if found else os.path.expanduser("~"))
+        if not folder:
+            return
+        folder = os.path.normpath(folder)
+        if os.path.basename(folder).lower() != "notevault":
+            folder = os.path.join(folder, "NoteVault")   # keep NoteVault files in their own folder
+        self.change_cloud_folder(folder, cloud_window)
+
+    def change_cloud_folder(self, folder, cloud_window=None):
+        """Back up to a new folder and upload every note (and picture) there."""
+        try:
+            self.cloud.set_folder(folder)
+        except OSError as e:
+            messagebox.showerror("Cloud folder", f"This folder cannot be used.\n\n{e}")
+            return
+        self.settings.set("cloud_folder", folder if self.using_real_cloud() else None)
+        self.save_now()
+        uploaded = sum(1 for note in self.note_repo.all() if self.manager.autosave(note))
+        self.cloud.backup_pictures(self.images.folder, self.images.all_file_names())
+        self.update_cloud_status()
+        if cloud_window is not None:
+            cloud_window.destroy()
+        if self.cloud.online:
+            message = f"NoteVault now backs up to:\n{folder}\n\n{uploaded} note(s) uploaded."
+        else:
+            message = (f"NoteVault will back up to:\n{folder}\n\nYou are offline, so the notes "
+                       "will upload when the connection is back.")
+        messagebox.showinfo("Cloud folder", message)
+        self.show_cloud()
 
     # ================================================================ closing
 
