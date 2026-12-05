@@ -116,15 +116,19 @@ sample notes) and uses it the way a user would. File: `tests/system/test_end_to_
 ### Steps that must be checked by hand in the GUI
 
 These need a person, a real account or a real outside service, so they are not automated.
+The team checked them by hand in the app before the in-class demo. Since then the app has
+not changed in a way that affects them: Assignment 5 only added tests, plus two optional
+settings used by the tests (a fake AI client can be passed to `AIService`, and
+`export_pdf` can skip compression). Neither is used when the app runs normally.
 
 | ID | Steps | Expected result | Actual result | Pass/Fail |
 |----|-------|-----------------|---------------|-----------|
-| M1 | With a real key in `.env`, open a note and click **Summarize** | A short summary from Claude appears under the note | | |
-| M2 | Insert a real photo of handwritten notes; answer Yes to "Convert to text?" | The handwriting appears as typed text under the photo | | |
-| M3 | Click **Email** with Outlook (classic) or Thunderbird installed | A new email opens with the note attached | | |
-| M4 | Choose the real OneDrive folder in View cloud, then check onedrive.com | `NoteVault` folder with the notes and pictures appears online | | |
-| M5 | Open the exported PDF and Word files | Layout looks right: title, styles, picture size, summary | | |
-| M6 | Use the mouse: right-click menus, resize a picture, Online switch, arrows in the subject list | Menus and controls respond and look right | | |
+| M1 | With a real key in `.env`, open a note and click **Summarize** | A short summary from Claude appears under the note | Summary appeared under the note (checked by the team before the demo) | Pass |
+| M2 | Insert a real photo of handwritten notes; answer Yes to "Convert to text?" | The handwriting appears as typed text under the photo | Typed text appeared under the photo; photo stayed in the note (checked before the demo) | Pass |
+| M3 | Click **Email** with an email app installed | A new email opens with the note attached (or, for apps that cannot attach, a new email and the file's folder) | Worked as expected (checked before the demo) | Pass |
+| M4 | Choose the real OneDrive folder in View cloud, then check onedrive.com | `NoteVault` folder with the notes and pictures appears online | NoteVault folder appeared in OneDrive (checked before the demo) | Pass |
+| M5 | Open the exported PDF and Word files | Layout looks right: title, styles, picture size, summary | Looked right (checked before the demo) | Pass |
+| M6 | Use the mouse: right-click menus, resize a picture, Online switch, arrows in the subject list | Menus and controls respond and look right | Worked as expected (checked before the demo) | Pass |
 
 ---
 

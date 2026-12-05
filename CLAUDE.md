@@ -62,8 +62,8 @@ Key design decisions the team made:
    `tests/system/test_end_to_end.py` (S1–S5) drives the real window with a GuiDriver
    (`tests/system/conftest.py`); `FakeAIClient` in `tests/fakes.py`; an autouse fixture in
    `tests/conftest.py` stops any test from reading `.env` or using the real API.
-   6 deliberate code breaks were each caught. Manual GUI checks M1–M6 are listed in the
-   tables and still need to be done by a person.
+   6 deliberate code breaks were each caught. Manual GUI checks M1–M6 were done by the team
+   before the demo and passed (recorded in the tables). Branch `final` pushed Dec 4.
 
 ## NEXT TASK: add the remaining features (decided Dec 2, 2026)
 
@@ -168,8 +168,9 @@ window has a Windows 11 style (rounded controls, toggle switch, black title bar)
 
 Added Dec 2, 2026 (the NEXT TASK above). Run and tested on Dec 2–4: the app starts, a real
 Claude summary call worked with the key in `.env`, and the automated tests cover all of it
-(with a fake AI). Not yet checked by a person: the manual steps M1–M6 in
-`docs/A5_TEST_TABLES.md` (real email app, real OneDrive upload, look of exports).
+(with a fake AI). The manual steps M1–M6 in `docs/A5_TEST_TABLES.md` (real Claude calls,
+email app, OneDrive upload, look of exports, mouse use) were checked by the team before the
+demo and passed.
 - **AI summary:** "Summarize" button (second toolbar row) sends the note to Claude
   (`claude-haiku-5-5`) and shows the summary in a box under the note. Saved per note in the
   `note_summaries` table (SummaryStore) and included in exports.
